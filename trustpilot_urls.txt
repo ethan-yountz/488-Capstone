@@ -1,0 +1,6 @@
+# One Trustpilot review URL or domain per line.
+# Lines starting with # are ignored.
+https://www.trustpilot.com/review/ouraring.com
+https://www.trustpilot.com/review/whoop.com
+https://www.trustpilot.com/review/www.garmin.com
+https://www.trustpilot.com/review/ringconn.com
