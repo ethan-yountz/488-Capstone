@@ -1,12 +1,44 @@
-# 488 Capstone Review Scraper
+# 488 Capstone — Wearable Health Tech Review Analysis
 
-This repo contains a reusable data collection script for the wearable health tech capstone. It collects public Trustpilot review text for multiple company pages and writes a CSV with blank human-labeling columns:
+Comparative study of AI vs. human annotation for customer reviews of wearable health technology brands (Oura, Garmin, Whoop, RingConn, Hume Health). Reviews are scraped from Trustpilot, labeled across three dimensions, and evaluated against a human-consensus holdout set.
 
-```csv
-Review,Emotion,Sentiment,Topic
+---
+
+## Project Structure
+
+```
+datasets/
+  master.csv                          # Full scraped dataset (15,916 reviews)
+  master_holdout.csv                  # Human-consensus holdout set (731 reviews, ≥2/3 agreement)
+  master_holdout_blank_labels.csv     # Holdout with labels stripped (for AI input)
+  sonnet_all_reviews_blank.csv        # Full dataset with blank label columns (AI input)
+  sonnet_all_reviews_labeled.csv      # Full dataset labeled by Claude Haiku 4.5 (15,878 rows)
+  sonnet_final_llm_dataset_blank.csv  # Subset used for final LLM evaluation
+  ai_labeled/                         # Label outputs from each model evaluated
+  human_labeled/                      # Per-reviewer raw label exports
+  evaluation/                         # Precision/recall/F1 metrics per model
+
+scripts/
+  scrape_trustpilot.py        # Collects reviews from Trustpilot (HTML, browser, or API)
+  build_master_holdout.py     # Builds consensus holdout from human reviewer CSVs
+  label_all_reviews.py        # Labels reviews via Anthropic API (resumable, checkpointed)
+  evaluate_ai_labels.py       # Evaluates AI labels against human-consensus holdout
+  build_final_csv.py          # Merges progress JSON into final labeled CSV
 ```
 
-The script does not bypass anti-bot, CAPTCHA, rate-limit, login, or access controls. If Trustpilot blocks a public HTML request, use a Trustpilot API key or reduce the collection scope.
+---
+
+## Label Schema
+
+Each review is labeled across three dimensions:
+
+| Column | Allowed Values |
+|---|---|
+| **Emotion** | Joy, Love, Surprise, Gratitude, Relief, Hope, Anger, Frustration, Disappointment, Sadness |
+| **Sentiment** | Positive, Neutral, Negative |
+| **Topic** | Product, Customer Service |
+
+---
 
 ## Setup
 
@@ -17,51 +49,60 @@ pip install -r requirements.txt
 python -m playwright install chromium
 ```
 
-## Collect Reviews
+---
 
-Default wearable health tech URLs are stored in `trustpilot_urls.txt`.
+## Scraping Reviews
 
-```powershell
-python scripts\scrape_trustpilot.py --urls-file trustpilot_urls.txt --max-pages 5 --output data\capstone_reviews.csv
-```
-
-To collect from explicit Trustpilot pages:
+Default brand URLs are in `trustpilot_urls.txt`. Browser mode handles Trustpilot's bot detection:
 
 ```powershell
-python scripts\scrape_trustpilot.py --urls https://www.trustpilot.com/review/ouraring.com https://www.trustpilot.com/review/whoop.com --max-pages 3
+python scripts\scrape_trustpilot.py --source browser \
+  --urls https://www.trustpilot.com/review/ouraring.com \
+  --max-pages 300 --delay 3 \
+  --output datasets\oura_trustpilot_reviews.csv --verbose
 ```
 
-To collect through the website without API access, use browser mode. It opens a visible browser, waits if Trustpilot asks for human verification, then paginates through the review pages:
+Use `--source api` with `$env:TRUSTPILOT_API_KEY` set if you have a Trustpilot API key.
+
+---
+
+## AI Labeling
+
+Labels all reviews via the Anthropic API with checkpoint/resume support:
 
 ```powershell
-python scripts\scrape_trustpilot.py --source browser --urls https://www.trustpilot.com/review/ouraring.com --max-pages 300 --delay 3 --output datasets\oura_trustpilot_reviews.csv --verbose
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+python -u scripts\label_all_reviews.py
 ```
 
-Use `--max-pages 300` for Oura because the page currently shows about 4K reviews, which is roughly 200 pages at 20 reviews per page. Increase it if the review count grows. Trustpilot may require login after the first several pages; browser mode will pause so you can sign in manually, then it will retry the review page.
+Features: prompt caching, batch processing (200 reviews/call), atomic JSON checkpoints, automatic resume on restart. Output: `datasets/sonnet_all_reviews_labeled.csv`.
 
-If you have a Trustpilot API key, the script can use the official public reviews endpoint instead of scraping HTML:
+After the run completes, rebuild the final CSV (drops any unfixable blank rows):
 
 ```powershell
-$env:TRUSTPILOT_API_KEY = "your-api-key"
-python scripts\scrape_trustpilot.py --source api --urls-file trustpilot_urls.txt --output data\capstone_reviews.csv
+python scripts\build_final_csv.py
 ```
 
-Add `--include-metadata` if you want source, brand/domain, stars, and date columns for auditing. Omit it when you need the exact four-column hand-labeling CSV.
+---
 
-If HTML mode stops with `Blocked or challenged`, use `--source browser`, use `--source api` with a Trustpilot API key, or parse locally saved HTML. You can pass repeated `--html-file path\to\page.html` arguments, or save pages into one folder and run:
+## Building the Holdout Set
+
+Aggregates human reviewer CSVs from `datasets/human_labeled/` into a consensus holdout requiring ≥2/3 agreement per label:
 
 ```powershell
-python scripts\scrape_trustpilot.py --html-dir datasets\saved_oura_pages --output datasets\oura_trustpilot_reviews.csv
+python scripts\build_master_holdout.py
 ```
 
-For a full Oura export without API access, save every review page you are authorized to access as `.html` or `.htm` files in `datasets\saved_oura_pages`, then run the command above. The script sorts the saved files, removes duplicate review text, and writes blank human-label columns.
+---
 
-## Human Labeling Columns
+## Evaluating AI Labels
 
-Leave these columns blank until manually coded:
+Compares any AI-labeled CSV against the human-consensus holdout by `Review_ID`:
 
-- `Emotion`: Joy, Love, Surprise, Gratitude, Relief, Hope, Anger, Frustration, Disappointment, Sadness
-- `Sentiment`: Negative, Neutral, Positive
-- `Topic`: Product, Customer Service
+```powershell
+python scripts\evaluate_ai_labels.py \
+  --ai-file datasets\ai_labeled\<model_output>.csv \
+  --holdout datasets\master_holdout.csv
+```
 
-For the current plan, use one primary emotion per review unless the project instructions change.
+Outputs per-class precision, recall, and F1 for Emotion, Sentiment, and Topic.
